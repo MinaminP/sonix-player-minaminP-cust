@@ -114,6 +114,8 @@ This is everything Sonix Player can do today, on both the **R1** and the **R3 Pr
 
 ## Podcasts
 
+> Off in this build: the Podcasts tile is gone from the Streaming page, so none of the below can be reached. The code is still in place.
+
 - **Search** and **Trending** from the Podcast Index catalogue, or add a podcast by its feed address.
 - **Follow** up to 100 podcasts.
 - **Download** episodes to the card, one at a time or many together, and listen to them without Wi-Fi.
@@ -155,9 +157,8 @@ This is everything Sonix Player can do today, on both the **R1** and the **R3 Pr
 
 - **File manager** - browse the card, create folders, rename, move, copy and delete. Pictures and text files open right there.
 - **Metronome** - 30 to 250 BPM, up to 7 beats per bar, and tap tempo.
-- **Game Boy** (Gearboy) - plays Game Boy and Game Boy Color games, with their real names, save states, five palettes, shaders and color correction.
+- **Game Boy** (Gearboy) - off in this build; `make GB=1` brings it back (game names then come from the file names, unless `GB-Database.dat` and `GBC-Database.dat` go back into `components/`). Plays Game Boy and Game Boy Color games, with their real names, save states, five palettes, shaders and color correction.
   > ROMs go in `Games/GB` and `Games/GBC`. The boot ROMs (optional) go in `Games/Bios`: `dmg_boot.bin` and `cgb_boot.bin`.
-- **Flappy Bird**, with sounds.
 
 ## Wireless
 

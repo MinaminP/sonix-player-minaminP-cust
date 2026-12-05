@@ -22,6 +22,18 @@ CXX = g++
 CROSS_CC ?= $(ROCKBOX_TOOLCHAIN_DIR)/bin/mipsel-rockbox-linux-gnu-gcc
 CROSS_CXX ?= $(ROCKBOX_TOOLCHAIN_DIR)/bin/mipsel-rockbox-linux-gnu-g++
 
+# The Game Boy emulator (Gearboy, under src/gb).
+#
+#   GB=1  the core is compiled in and the "Game Boy" tile shows on the More page.
+#   GB=0  the core is left out entirely: no C++ in the build, so the link goes
+#         through the C compiler and the static libstdc++ is not pulled in.
+#         src/system/gearboy/gearboy.c falls back to its stubs and morepage.c
+#         hides the tile, so nothing else has to change.
+#
+# Off in this build. `make GB=1 ...` brings it back. Switching it on the host
+# needs a `make clean` first: host objects carry no record of the flags.
+GB ?= 0
+
 # The interface uses the per-flag object API (lv_obj_set_hidden() and the
 # rest) and lv_text_ap_strlen(), neither of which exists before 9.6. It also
 # includes some of LVGL's private headers (lv_timer_private.h,
@@ -57,7 +69,7 @@ endif
 #                               readdir()/stat() fail with EOVERFLOW on an inode
 #                               or offset wider than 32 bits, which an exFAT
 #                               card produces routinely.
-CFLAGS = -O3 -g -Wall -MMD -MP -D_FILE_OFFSET_BITS=64 -I. -I$(LVGL_DIR) -DLV_CONF_INCLUDE_SIMPLE=1 -DGB_CORE=1
+CFLAGS = -O3 -g -Wall -MMD -MP -D_FILE_OFFSET_BITS=64 -I. -I$(LVGL_DIR) -DLV_CONF_INCLUDE_SIMPLE=1 -DGB_CORE=$(GB)
 # On the host the audio libraries are the system ones (libopusfile-dev,
 # libwavpack-dev); on the target they are the ones this Makefile builds below.
 # opusfile.h includes <opus_multistream.h> unprefixed, so the opus/ directory
@@ -149,7 +161,11 @@ TARGET_CXXFLAGS = $(TARGET_CFLAGS) $(GB_CFLAGS)
 #
 # Target only. On the host they ask for a static libstdc++ that most
 # distributions do not ship, and the link fails with "cannot find -lstdc++".
+ifeq ($(GB),1)
 GB_LDFLAGS = -static-libstdc++ -static-libgcc
+else
+GB_LDFLAGS =
+endif
 HOST_LDFLAGS = $(shell sdl2-config --libs) -lpthread -lm -ldl -lasound $(shell pkg-config --libs freetype2) \
 			   $(shell pkg-config --libs opusfile wavpack)
 #
@@ -213,15 +229,29 @@ AUDIO_LIBS = $(OPUSFILE_LIB) $(OPUS_LIB) $(OGG_LIB) $(WAVPACK_LIB)
 
 # Source files. src/gb holds a .c as well (the miniz shell) alongside the C++
 # core, so both searches reach into it.
+#
+# With GB=0, src/gb is skipped altogether: its only .c is the miniz shell the
+# core uses for zipped ROMs. The EPUB reader and PNG decoder have their own
+# miniz under src/system/image and are unaffected.
+ifeq ($(GB),1)
 APP_SRCS := $(shell find src -name '*.c')
+else
+APP_SRCS := $(shell find src -path src/gb -prune -o -name '*.c' -print)
+endif
 LVGL_SRCS = $(shell find $(LVGL_DIR)/src -type f -name '*.c')
 
 # The C++ here is the Game Boy core under src/gb/core plus its facade. Separate
 # list because it takes different flags, and the link goes through the C++
-# compiler so that libstdc++ comes along.
+# compiler so that libstdc++ comes along. Without the core there is no C++.
+ifeq ($(GB),1)
 APP_CXX_SRCS := $(shell find src/gb -name '*.cpp')
 HOST_LD = $(CXX)
 TARGET_LD = $(CROSS_CXX)
+else
+APP_CXX_SRCS :=
+HOST_LD = $(CC)
+TARGET_LD = $(CROSS_CC)
+endif
 
 # Object files
 HOST_OBJS = $(APP_SRCS:src/%.c=build_host/%.o) $(APP_CXX_SRCS:src/%.cpp=build_host/%.opp) \
