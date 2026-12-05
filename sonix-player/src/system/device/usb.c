@@ -19,6 +19,7 @@
 #include "src/system/core/logging.h"
 #include "src/system/bluetooth/btlog.h"
 #include "src/system/device/sysserver.h"
+#include "src/system/device/system.h"
 #include "src/system/audio/usbaudio.h"
 #include "src/system/core/utils.h"
 
@@ -56,8 +57,16 @@ static const char *const VBUS_CANDIDATES[] = {
 #define POLL_SECONDS 1
 #define POLL_SECONDS_STANDBY 4
 
+// The card being exported, or last exported: filled in by resolve_card() at the
+// moment a host attaches, not at startup. A player that started without a card
+// used to switch USB off for the whole session, and a card inserted later never
+// reached a PC until a restart.
 static char sd_device[128];
 static char sd_mount[256];
+
+// Set once usb_start() has armed everything. What suspend and resume ask
+// instead of "is there a card device", which said no for a card-less start.
+static bool usb_started;
 
 static volatile bool storage_active;
 
@@ -122,6 +131,13 @@ bool usb_storage_active(void) { return storage_active; }
 static void popup_connected_cb(void *unused) {
 	(void)unused;
 	gui_notify_popup("usb_storage_shared");
+}
+
+// A computer is attached and there is no card to give it: it sees an empty card
+// reader, and the player says why.
+static void popup_no_card_cb(void *unused) {
+	(void)unused;
+	gui_notify_popup("sd_card_missing");
 }
 
 static void popup_disconnected_cb(void *unused) {
@@ -573,8 +589,8 @@ static void adb_keep_controller(void) {
 bool usb_vbus_present(void) { return vbus_present(); }
 
 void usb_suspend_prepare(void) {
-	if (!sd_device[0]) {
-		return; // USB mode was never started (host build, or no card)
+	if (!usb_started) {
+		return; // USB mode was never started (host build, or no USB support)
 	}
 	// Every gadget, not just ours: with ADB on it is adbd's gadget that holds
 	// the controller.
@@ -584,7 +600,7 @@ void usb_suspend_prepare(void) {
 }
 
 void usb_resume_restore(void) {
-	if (!sd_device[0]) {
+	if (!usb_started) {
 		return;
 	}
 	ensure_storage_gadget();
@@ -843,11 +859,14 @@ static void storage_restore(void) {
 	}
 	fprintf(stderr, "usb: card remounted on %s: %s\n", sd_mount, mount_still_up() ? "yes" : "NO");
 
-	// The databases and the log live on the card that just came back.
+	// The databases and the log live on the card that just came back -- in the
+	// same place, with the same .local folder made first, as at startup and on a
+	// card insert. The computer may have formatted the card, or deleted .local.
+	const char *db_root = storage_card_db_root(sd_mount);
 	char db_path[512];
-	snprintf(db_path, sizeof(db_path), "%s/.local/library.db", sd_mount);
+	snprintf(db_path, sizeof(db_path), "%s/.local/library.db", db_root);
 	library_open(db_path);
-	snprintf(db_path, sizeof(db_path), "%s/.local/audiobooks.db", sd_mount);
+	snprintf(db_path, sizeof(db_path), "%s/.local/audiobooks.db", db_root);
 	audiobookdb_open(db_path);
 	logging_resume_after_usb();
 	btlog_card_attach(sd_mount);
@@ -871,11 +890,30 @@ static void take_card_back(const char *why) {
 	pthread_mutex_unlock(&storage_lock);
 }
 
-// The watcher's own export and restore, under the same lock.
-static void locked_export(void) {
+// Which card to hand over, asked at the moment a host attaches. Startup is too
+// early: the player may have started with no card, or the card in the slot now
+// may not be the one it started with. False when there is no card mounted.
+static bool resolve_card(void) {
+	char device[sizeof(sd_device)], mount[sizeof(sd_mount)];
+	if (!storage_card_for_export(device, sizeof(device), mount, sizeof(mount))) {
+		return false;
+	}
+	snprintf(sd_device, sizeof(sd_device), "%s", device);
+	snprintf(sd_mount, sizeof(sd_mount), "%s", mount);
+	return true;
+}
+
+// The watcher's own export and restore, under the same lock. The export says
+// whether there was a card to export: with none, the host keeps its empty card
+// reader and nothing is torn down.
+static bool locked_export(void) {
 	pthread_mutex_lock(&storage_lock);
-	storage_export();
+	bool have_card = resolve_card();
+	if (have_card) {
+		storage_export();
+	}
 	pthread_mutex_unlock(&storage_lock);
+	return have_card;
 }
 
 static void locked_restore(void) {
@@ -898,6 +936,11 @@ static void *usb_thread(void *arg) {
 
 	// Said once, not once a second.
 	bool said_adb = false;
+
+	// A host is attached and there is no card: said once per cable, then the
+	// loop keeps looking every poll, so a card inserted now goes straight to
+	// the computer.
+	bool said_no_card = false;
 
 	// The gadget is unbound from the controller while the device sits in
 	// standby with no cable (see below).
@@ -961,6 +1004,7 @@ static void *usb_thread(void *arg) {
 				exported = false;
 			}
 			await_unplug = false;
+			said_no_card = false;
 
 			// No cable, panel dark: take the gadget off the controller. A
 			// bound gadget keeps the USB PHY and the OTG block clocked --
@@ -1052,7 +1096,21 @@ static void *usb_thread(void *arg) {
 			continue;
 		}
 
-		locked_export();
+		// No card in the slot: the host keeps the empty card reader it already
+		// enumerated, and the player says so -- once, not every poll. The next
+		// poll looks again, so a card inserted with the cable in is handed over
+		// as soon as it is mounted.
+		if (!locked_export()) {
+			if (!said_no_card) {
+				said_no_card = true;
+				fprintf(stderr, "usb: host attached but no card is mounted; the host sees an empty card reader\n");
+				if (!suppress_popups) {
+					gui_post(popup_no_card_cb, NULL);
+				}
+			}
+			continue;
+		}
+		said_no_card = false;
 		exported = storage_active;
 	}
 
@@ -1060,9 +1118,15 @@ static void *usb_thread(void *arg) {
 }
 
 void usb_start(const char *device, const char *mount_point) {
-	if (!device || !device[0] || !mount_point || !mount_point[0]) {
-		fprintf(stderr, "usb: no card device/mount known; USB mode disabled\n");
-		return; // host build, or no card: nothing to export
+	// No card is not a reason to stand down any more. The card is looked up when
+	// a host attaches (resolve_card), so a player started without one still
+	// shows a computer an empty card reader, and hands over a card inserted
+	// later -- with or without the cable already in. Before, no card at startup
+	// switched USB off until the next restart.
+	if (device && device[0] && mount_point && mount_point[0]) {
+		fprintf(stderr, "usb: the card at startup is %s on %s\n", device, mount_point);
+	} else {
+		fprintf(stderr, "usb: no card at startup; USB stays on and the card is looked for when a host attaches\n");
 	}
 
 	bool any_vbus = false;
@@ -1085,8 +1149,7 @@ void usb_start(const char *device, const char *mount_point) {
 	// for the same reason: the role is not remembered across one.
 	typec_force_sink();
 
-	snprintf(sd_device, sizeof(sd_device), "%s", device);
-	snprintf(sd_mount, sizeof(sd_mount), "%s", mount_point);
+	usb_started = true;
 
 	// The empty-medium gadget goes up right away, unless ADB owns the
 	// controller -- then its gadget provides the enumeration signal instead.
@@ -1100,6 +1163,6 @@ void usb_start(const char *device, const char *mount_point) {
 	pthread_t thread;
 	if (pthread_create(&thread, NULL, usb_thread, NULL) == 0) {
 		pthread_detach(thread);
-		fprintf(stderr, "usb: watching for a USB host (exporting %s)\n", sd_device);
+		fprintf(stderr, "usb: watching for a USB host\n");
 	}
 }

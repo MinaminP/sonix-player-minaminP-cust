@@ -2134,12 +2134,11 @@ int main(int argc, char **argv) {
 		// gives up at its first line and the scan button does nothing, for any
 		// database and with no message. The thumbnail cache falls back the
 		// same way.
-		const char *db_root = gui_cfg.sd_root_path;
-		if (!storage_sd_writable()) {
-			db_root = "/tmp";
-			mkdir("/tmp/.local", 0755);
-			fprintf(stderr, "main: the card is read-only, so the databases live in /tmp for this session\n");
-		}
+		//
+		// The same choice, and the same .local folder made first, as a card
+		// inserted later and a card back from a computer: all three ask
+		// storage_card_db_root(), so they cannot drift apart again.
+		const char *db_root = storage_card_db_root(gui_cfg.sd_root_path);
 
 		// Before the index opens, because the collation it registers reads it.
 		library_set_skip_articles(config_get_int("player", "skip_articles", 1) != 0);

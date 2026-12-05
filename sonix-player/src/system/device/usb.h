@@ -19,9 +19,11 @@
 // would not be, so the thread waits for a USB *host* -- the UDC state leaves
 // "not attached" only when something on the other end actually talks.
 
-// Starts the watcher thread. Pass the SD block device (e.g. /dev/mmcblk0p1)
-// and the mount point it lives on; either NULL disables the whole feature
-// (host build).
+// Starts the watcher thread. The SD block device (e.g. /dev/mmcblk0p1) and its
+// mount point are only logged: either may be NULL when the player starts with
+// no card. The card to export is looked up each time a host attaches
+// (storage_card_for_export), so a card inserted later is handed over too, and
+// a host attached with no card sees an empty card reader.
 void usb_start(const char *sd_device, const char *sd_mount_point);
 
 // True while the gadget is exported to a host (the card is unmounted then).

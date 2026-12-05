@@ -830,11 +830,34 @@ static void card_databases_detach(void) {
 	printf("storage: card databases closed for removal\n");
 }
 
+const char *storage_card_db_root(const char *root) {
+	// Read-only: /tmp, for this session only. The library has to be scanned again
+	// after every restart, but without a database at all the scan button does
+	// nothing (library_scan_start() needs one open).
+	const char *db_root = (root && root[0] && storage_sd_writable()) ? root : "/tmp";
+	if (db_root != root) {
+		fprintf(stderr, "storage: the card is read-only, so its databases live in /tmp for this session\n");
+	}
+
+	char dir[PATH_MAX];
+	if (snprintf(dir, sizeof(dir), "%s/.local", db_root) < (int)sizeof(dir) && mkdir(dir, 0755) == 0) {
+		printf("storage: created %s for the databases (a card new to this player)\n", dir);
+	}
+	return db_root;
+}
+
 static void card_databases_attach(const char *root) {
 	if (card_attached) {
 		return;
 	}
 	card_attached = true;
+
+	// The card itself, or /tmp for a read-only one -- and its .local folder made
+	// before the databases are opened in it. A card that has never been in this
+	// player has no .local yet; opening library.db there failed, and nothing
+	// tried again, so the card could not be scanned until a restart. The log and
+	// the thumbnail cache below create the folder too, but only after this.
+	const char *db_root = storage_card_db_root(root);
 
 	// PATH_MAX, because the card root comes from a mount point and a mount point
 	// can be as long as any path.
@@ -843,9 +866,9 @@ static void card_databases_attach(const char *root) {
 	// long to hold both is rejected rather than silently cut in half and opened
 	// somewhere else.
 	const int room = (int)sizeof(path) - 32;
-	snprintf(path, sizeof(path), "%.*s/.local/library.db", room, root);
+	snprintf(path, sizeof(path), "%.*s/.local/library.db", room, db_root);
 	library_open(path);
-	snprintf(path, sizeof(path), "%.*s/.local/audiobooks.db", room, root);
+	snprintf(path, sizeof(path), "%.*s/.local/audiobooks.db", room, db_root);
 	audiobookdb_open(path);
 
 	// The card may have been written somewhere else while it was out: looked
@@ -906,6 +929,26 @@ static pthread_mutex_t card_lock = PTHREAD_MUTEX_INITIALIZER;
 static storage_config_t *g_storage_cfg;
 static system_runtime_t *g_runtime;
 static bool card_released; // under card_lock: set for the power-off, never cleared
+
+bool storage_card_for_export(char *device, size_t device_size, char *mount, size_t mount_size) {
+	if (!device || device_size == 0 || !mount || mount_size == 0) {
+		return false;
+	}
+
+	// Under card_lock: the hotplug thread mounts and attaches a card while
+	// holding it, so a card seen here is all the way in -- mounted, its
+	// databases open -- and the export that follows closes what is really open.
+	pthread_mutex_lock(&card_lock);
+	bool ready = !card_released && card_attached && sd_device_used[0] && sd_root[0] && is_mounted(sd_root) &&
+				 mount_is_alive(sd_root);
+	if (ready) {
+		// Copied rather than pointed at: the next card overwrites both.
+		ready = snprintf(device, device_size, "%s", sd_device_used) < (int)device_size &&
+				snprintf(mount, mount_size, "%s", sd_root) < (int)mount_size;
+	}
+	pthread_mutex_unlock(&card_lock);
+	return ready;
+}
 
 void storage_recheck_card(void) {
 	if (!g_storage_cfg || !g_storage_cfg->manage_mount || getenv("SONIX_NO_MOUNT")) {

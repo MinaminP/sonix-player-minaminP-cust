@@ -2,6 +2,7 @@
 #define SYSTEM_H
 
 #include <stdbool.h>
+#include <stddef.h>
 
 typedef struct {
 	// Preferred block device, e.g. "/dev/mmcblk0p1". May be NULL: the player
@@ -85,6 +86,26 @@ bool storage_card_attached(void);
 // mount, and statvfs() or a write on the bare directory lands on the internal
 // storage instead of the card.
 bool storage_sd_ready(void);
+
+// Where the card's databases go: the card itself, or /tmp when the card is
+// read-only. Returns the root to put ".local/<file>" under -- `root` itself, or
+// "/tmp" -- and makes sure that root's .local folder exists before anything
+// tries to open a database in it.
+//
+// The folder matters. A card that has never been in this player has no .local,
+// and SQLite cannot create a database in a folder that is not there: the index
+// stayed closed, and the card could not be scanned until a restart. At startup
+// something else happened to create the folder first; a card inserted later
+// had nobody to do it. Every place that opens the card's databases -- startup,
+// a card inserted, the card back from a computer -- goes through here.
+const char *storage_card_db_root(const char *root);
+
+// The card's block device and mount point, for the USB export: true, with both
+// filled in, when a card is attached and mounted right now. Taken under the
+// same lock as a card being mounted or attached, so a card that is halfway
+// through either is not seen until it is done. False with no card, which the
+// USB export then reports instead of exporting nothing.
+bool storage_card_for_export(char *device, size_t device_size, char *mount, size_t mount_size);
 
 // Reopens whichever of the card's databases -- music, audiobooks, radio,
 // podcasts, thumbnails -- was deleted or replaced since it was opened. Called
